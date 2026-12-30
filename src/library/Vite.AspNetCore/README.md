@@ -13,7 +13,7 @@ The library is compatible with:
 This library has the following simple but very useful features:
 
 - A Middleware to forward the requests to the Vite Development Server
-- A service to access the Vite manifest.
+- A service to access the Vite manifest (plus additional named manifests for libraries or secondary bundles).
 - Tag Helpers for script and link tags.
 - Start the Vite Development Server for you ❤️.
 
@@ -179,6 +179,43 @@ And the rendered HTML when the VDS is disabled will look like this.
 ```
 
 > **Note:** The final paths and filenames depend on how you set it in your `vite.config.ts` file.
+
+### Multiple Manifests
+
+You can register additional named Vite manifests (for example, from a Razor Class Library or a secondary bundle in the same project) using `AddViteManifest`. Named manifests are registered with .NET 8 keyed services and are **always read from their manifest file** — the Vite development server is only used for the main project manifest.
+
+```CSharp
+// Program.cs (or inside a library's AddMyLibrary() extension method)
+builder.Services.AddViteManifest("secondary", options =>
+{
+    options.Base = "secondary"; // subfolder / URL base path (e.g., "_content/MyLibrary" for RCLs)
+    options.Manifest = "manifest.json"; // defaults to ".vite/manifest.json"
+    // Optional: supply a custom IFileProvider (e.g., ManifestEmbeddedFileProvider).
+    // When omitted, IWebHostEnvironment.WebRootFileProvider is used.
+    // options.FileProviderFactory = _ => new ManifestEmbeddedFileProvider(assembly, "wwwroot");
+});
+```
+
+Use the `vite-manifest` attribute in the tag helper to reference a named manifest:
+
+```HTML
+<link rel="stylesheet" vite-manifest="secondary" vite-href="secondary.ts" />
+<script type="module" vite-manifest="secondary" vite-src="secondary.ts" asp-append-version="true"></script>
+```
+
+Or inject it directly with `[FromKeyedServices]`:
+
+```CSharp
+public class IndexModel([FromKeyedServices("secondary")] IViteManifest secondaryManifest) : PageModel
+{
+    public void OnGet()
+    {
+        var entryFile = secondaryManifest["secondary.ts"]?.File;
+    }
+}
+```
+
+> **Note for Razor Class Libraries (RCLs):** ASP.NET Core Static Web Assets excludes dot-directories like `.vite/` by default. Output `manifest: 'manifest.json'` at the root of `wwwroot/`, explicitly include `wwwroot\.vite\**` in your `.csproj`, or use `ManifestEmbeddedFileProvider` via `options.FileProviderFactory`.
 
 ## Configuration
 

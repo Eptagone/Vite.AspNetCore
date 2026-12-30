@@ -26,6 +26,7 @@ const keyFilePath = path.join(baseFolder, `${certificateName}.key`);
 export default defineConfig(async () => {
     // Ensure the certificate and key exist
     if (!fs.existsSync(certFilePath) || !fs.existsSync(keyFilePath)) {
+        fs.mkdirSync(baseFolder, { recursive: true });
         // Wait for the certificate to be generated
         await new Promise<void>((resolve) => {
             spawn('dotnet', [

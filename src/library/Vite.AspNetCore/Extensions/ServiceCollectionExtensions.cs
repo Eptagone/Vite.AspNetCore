@@ -2,9 +2,11 @@
 // Licensed under the MIT License, See LICENCE in the project root for license information.
 
 using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Vite.AspNetCore;
@@ -110,6 +112,109 @@ public static class ServiceCollectionExtensions
         where T : class, IViteManifest
     {
         return services.SetOptions().ConfigureServices<T>(optionsLifetime);
+    }
+
+    /// <summary>
+    /// Adds an additional named Vite manifest service to the service collection using .NET keyed services.
+    /// Named manifests are always read from their manifest file even when the Vite development server is enabled for the main project.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="name">The unique key used to identify the manifest service and the <c>vite-manifest</c> tag helper attribute.</param>
+    /// <param name="configure">An optional <see cref="Action{ViteManifestOptions}"/> to configure the manifest options.</param>
+    /// <param name="lifetime">The lifetime with which to register the manifest service in the container.</param>
+    /// <returns>The service collection.</returns>
+    public static IServiceCollection AddViteManifest(
+        this IServiceCollection services,
+        string name,
+        Action<ViteManifestOptions>? configure = null,
+        ServiceLifetime lifetime = ServiceLifetime.Singleton
+    )
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        services.ConfigureNamedManifest(name, configure);
+
+        ServiceDescriptor descriptor = new(
+            typeof(IViteManifest),
+            name,
+            (sp, key) =>
+            {
+                var manifestName = (string)key!;
+                var options = sp.GetRequiredService<IOptionsMonitor<ViteManifestOptions>>()
+                    .Get(manifestName);
+                var logger = sp.GetRequiredService<ILogger<ViteManifest>>();
+                var environment = sp.GetRequiredService<IWebHostEnvironment>();
+
+                var ownsProvider = options.FileProviderFactory is not null;
+                var fileProvider =
+                    options.FileProviderFactory?.Invoke(sp) ?? environment.WebRootFileProvider;
+
+                return new ViteManifest(
+                    logger,
+                    options,
+                    fileProvider,
+                    ownsProvider,
+                    prefixManifestWithBase: !ownsProvider
+                );
+            },
+            lifetime
+        );
+        services.Add(descriptor);
+
+        return services;
+    }
+
+    /// <summary>
+    /// Adds an additional named Vite manifest service to the service collection using .NET keyed services.
+    /// Named manifests are always read from their manifest file even when the Vite development server is enabled for the main project.
+    /// </summary>
+    /// <typeparam name="T">The type of the Vite manifest service.</typeparam>
+    /// <param name="services">The service collection.</param>
+    /// <param name="name">The unique key used to identify the manifest service and the <c>vite-manifest</c> tag helper attribute.</param>
+    /// <param name="configure">An optional <see cref="Action{ViteManifestOptions}"/> to configure the manifest options.</param>
+    /// <param name="lifetime">The lifetime with which to register the manifest service in the container.</param>
+    /// <returns>The service collection.</returns>
+    public static IServiceCollection AddViteManifest<T>(
+        this IServiceCollection services,
+        string name,
+        Action<ViteManifestOptions>? configure = null,
+        ServiceLifetime lifetime = ServiceLifetime.Singleton
+    )
+        where T : class, IViteManifest
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        services.ConfigureNamedManifest(name, configure);
+
+        ServiceDescriptor descriptor = new(typeof(IViteManifest), name, typeof(T), lifetime);
+        services.Add(descriptor);
+
+        return services;
+    }
+
+    private static void ConfigureNamedManifest(
+        this IServiceCollection services,
+        string name,
+        Action<ViteManifestOptions>? configure
+    )
+    {
+        var optionsBuilder = services.AddOptions<ViteManifestOptions>(name);
+        if (configure is not null)
+        {
+            optionsBuilder.Configure(configure);
+        }
+
+        // Ensure core services required by ViteTagHelper exist even if the host app did not call AddViteServices()
+        if (services.All(x => x.ServiceType != typeof(IHttpClientFactory)))
+        {
+            services.AddHttpClient();
+        }
+
+        services.TryAddSingleton<ViteDevServerLauncher>();
+        services.TryAddSingleton<IViteDevServerStatus, ViteDevServerStatus>();
+        services.TryAddScoped<ViteTagHelperMonitor>();
     }
 
     private static IServiceCollection SetOptions(

@@ -19,3 +19,7 @@ All of these projects implement the same website using different .NET frameworks
 - [ViteNET.React](libraries/ViteNET.React/README.md) - An example of using `Vite.AspNetCore` with React.
 - [ViteNET.Solid](libraries/ViteNET.Solid/README.md) - An example of using `Vite.AspNetCore` with SolidJS.
 - [ViteNET.TailwindCSS](libraries/ViteNET.Tailwind/README.md) - An example of using `Vite.AspNetCore` with Tailwind CSS.
+
+### Multiple manifests
+
+- [ViteNET.MultipleManifests](multiple-manifests/ViteNET.MultipleManifests/README.md) - Demonstrates loading the main manifest alongside an additional manifest from the same project and a manifest from a Razor Class Library (`ViteNET.ComponentLibrary`).

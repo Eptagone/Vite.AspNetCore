@@ -1,0 +1,13 @@
+@addTagHelper *, Vite.AspNetCore
+@using ViteNET.ComponentLibrary
+
+<link rel="stylesheet" vite-manifest="@ServiceCollectionExtensions.ManifestName" vite-href="src/widget.ts" />
+
+<div class="component-library-widget" data-component-widget>
+    <h2>Component Library Widget</h2>
+    <p>Loaded from the <code>ViteNET.ComponentLibrary</code> RCL manifest.</p>
+    <p class="greeting-message" data-component-greeting>Hello from ViteNET.ComponentLibrary!</p>
+    <button type="button" data-component-next>Next greeting</button>
+</div>
+
+<script type="module" vite-manifest="@ServiceCollectionExtensions.ManifestName" vite-src="src/widget.ts"></script>

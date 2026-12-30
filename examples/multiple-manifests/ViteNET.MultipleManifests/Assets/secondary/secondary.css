@@ -1,0 +1,35 @@
+/**
+ * Name: secondary.css
+ * Description: Styles for the secondary same-project manifest.
+ */
+
+.secondary-manifest-section {
+    border-color: #0f766e88;
+}
+
+.secondary-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+
+.status-badge {
+    display: inline-block;
+    padding: 0.2em 0.65em;
+    border-radius: 999px;
+    font-size: 0.85em;
+    font-weight: 600;
+    color: #fff;
+    background-color: #0f766e;
+
+    &[data-state='maintenance'] {
+        background-color: #b45309;
+    }
+}
+
+.secondary-status-updated {
+    font-size: 0.85em;
+    margin-bottom: 0;
+}

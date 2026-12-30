@@ -18,21 +18,25 @@ public sealed class ViteManifest : IViteManifest, IDisposable
 {
     private static readonly JsonSerializerOptions SERIALIZER_OPTIONS =
         new() { PropertyNameCaseInsensitive = true };
-    private static bool warnAboutManifestOnce = true;
+
+    private bool warnAboutManifestOnce = true;
     private readonly ILogger<ViteManifest> logger;
 
     private IReadOnlyDictionary<string, ViteChunk> chunks = null!; // chunks is always initialized, just indirectly from the constructor
 
-    private readonly IViteDevServerStatus devServerStatus;
+    private readonly IViteDevServerStatus? devServerStatus;
+    private readonly bool ignoreDevServer;
+    private readonly string manifestName;
     private readonly string? basePath;
-    private readonly ViteOptions viteOptions;
+    private readonly bool prefixManifestWithBase;
 
-    private readonly PhysicalFileProvider? fileProvider;
+    private readonly IFileProvider? fileProvider;
+    private readonly bool ownsFileProvider;
     private IChangeToken? changeToken;
     private IDisposable? changeTokenDispose;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="ViteManifest"/> class.
+    /// Initializes a new instance of the <see cref="ViteManifest"/> class for the main application manifest.
     /// </summary>
     /// <param name="logger">The service used to log messages.</param>
     /// <param name="options">The vite configuration options.</param>
@@ -47,15 +51,18 @@ public sealed class ViteManifest : IViteManifest, IDisposable
     {
         this.logger = logger;
         this.devServerStatus = viteDevServer;
-        this.viteOptions = options.Value;
+        this.ignoreDevServer = false;
+
+        var viteOptions = options.Value;
+        this.manifestName = NormalizeManifestPath(viteOptions.Manifest);
 
         // If the middleware is enabled, don't read the manifest.json file.
         if (viteDevServer.IsEnabled)
         {
-            if (warnAboutManifestOnce)
+            if (this.warnAboutManifestOnce)
             {
                 logger.LogManifestFileWontBeRead();
-                warnAboutManifestOnce = false;
+                this.warnAboutManifestOnce = false;
             }
 
             this.chunks = new Dictionary<string, ViteChunk>();
@@ -63,17 +70,41 @@ public sealed class ViteManifest : IViteManifest, IDisposable
         }
 
         // If the manifest file is in a subfolder, get the subfolder path.
-        this.basePath = this.viteOptions.Base?.TrimStart('/');
+        this.basePath = NormalizeBasePath(viteOptions.Base);
+        this.prefixManifestWithBase = false;
 
         // Get the manifest.json file path
         string rootDir = Path.Combine(environment.WebRootPath, this.basePath ?? string.Empty);
         this.fileProvider = new PhysicalFileProvider(rootDir);
+        this.ownsFileProvider = true;
+        this.InitializeManifest();
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ViteManifest"/> class for an additional named manifest.
+    /// Named manifests are always read regardless of the Vite development server state.
+    /// </summary>
+    internal ViteManifest(
+        ILogger<ViteManifest> logger,
+        ViteManifestOptions manifestOptions,
+        IFileProvider fileProvider,
+        bool ownsFileProvider,
+        bool prefixManifestWithBase
+    )
+    {
+        this.logger = logger;
+        this.ignoreDevServer = true;
+        this.manifestName = NormalizeManifestPath(manifestOptions.Manifest);
+        this.basePath = NormalizeBasePath(manifestOptions.Base);
+        this.fileProvider = fileProvider;
+        this.ownsFileProvider = ownsFileProvider;
+        this.prefixManifestWithBase = prefixManifestWithBase;
         this.InitializeManifest();
     }
 
     /// <summary>
     /// Gets the Vite chunk for the specified entry point if it exists.
-    /// If Dev Server is enabled, this will always return <see langword="null"/>.
+    /// If Dev Server is enabled on the main manifest, this will always return <see langword="null"/>.
     /// </summary>
     /// <param name="key"></param>
     /// <returns>The chunk if it exists, otherwise <see langword="null"/>.</returns>
@@ -81,7 +112,7 @@ public sealed class ViteManifest : IViteManifest, IDisposable
     {
         get
         {
-            if (this.devServerStatus.IsEnabled)
+            if (!this.ignoreDevServer && this.devServerStatus?.IsEnabled == true)
             {
                 this.logger.LogManifestFileReadAttempt(key);
                 return null;
@@ -93,15 +124,19 @@ public sealed class ViteManifest : IViteManifest, IDisposable
                 this.OnManifestChanged();
             }
 
-            if (!string.IsNullOrEmpty(this.basePath))
+            if (
+                !string.IsNullOrEmpty(this.basePath)
+                && (
+                    key.Equals(this.basePath, StringComparison.OrdinalIgnoreCase)
+                    || key.StartsWith(
+                        $"{this.basePath}/",
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+            )
             {
-                var path = this.basePath.Trim('/');
-                // If the key starts with the base path, remove it and warn the user.
-                if (key.StartsWith(path, StringComparison.InvariantCultureIgnoreCase))
-                {
-                    this.logger.LogRequestingChunkWithBasePath(key);
-                    key = key[path.Length..].TrimStart('/');
-                }
+                this.logger.LogRequestingChunkWithBasePath(key);
+                key = key[this.basePath.Length..].TrimStart('/');
             }
 
             // Try to get the chunk from the dictionary.
@@ -116,21 +151,19 @@ public sealed class ViteManifest : IViteManifest, IDisposable
 
     private void InitializeManifest()
     {
-        // Read tha name of the manifest file from the configuration.
-        var manifestName = this.viteOptions.Manifest;
-        IFileInfo manifestFile = this.fileProvider!.GetFileInfo(manifestName); // Not null if we get to this point
+        var resolvedManifestPath = this.GetManifestPath(this.manifestName);
+        IFileInfo manifestFile = this.fileProvider!.GetFileInfo(resolvedManifestPath); // Not null if we get to this point
 
-        // If the manifest file doesn't exist, try to remove the ".vite/" prefix from the manifest file name. The default name for Vite 5 is ".vite/manifest.json" but for Vite 4 is "manifest.json".
+        // If the manifest file doesn't exist, try to remove the ".vite/" prefix from the manifest file name.
+        // The default name for Vite 5+ is ".vite/manifest.json" but for Vite 4 is "manifest.json".
         if (
             !manifestFile.Exists
-            && manifestName.StartsWith(".vite", StringComparison.InvariantCultureIgnoreCase)
+            && this.manifestName.StartsWith(".vite/", StringComparison.InvariantCultureIgnoreCase)
         )
         {
-            // Get the manifest.json file name without the ".vite/" prefix.
-            var legacyManifestName = Path.GetFileName(manifestName);
-
-            // Get the manifest.json file path
-            manifestFile = this.fileProvider.GetFileInfo(legacyManifestName);
+            var legacyManifestName = Path.GetFileName(this.manifestName);
+            resolvedManifestPath = this.GetManifestPath(legacyManifestName);
+            manifestFile = this.fileProvider.GetFileInfo(resolvedManifestPath);
         }
 
         // If the manifest.json file exists, deserialize it into a dictionary.
@@ -144,7 +177,7 @@ public sealed class ViteManifest : IViteManifest, IDisposable
                 SERIALIZER_OPTIONS
             )!;
 
-            this.changeToken = this.fileProvider.Watch(manifestName);
+            this.changeToken = this.fileProvider.Watch(resolvedManifestPath);
             if (this.changeToken.ActiveChangeCallbacks)
             {
                 this.changeTokenDispose = this.changeToken.RegisterChangeCallback(
@@ -158,16 +191,26 @@ public sealed class ViteManifest : IViteManifest, IDisposable
         }
         else
         {
-            if (warnAboutManifestOnce)
+            if (this.warnAboutManifestOnce)
             {
-                this.logger.LogManifestFileNotFound();
-                warnAboutManifestOnce = false;
+                this.logger.LogManifestFileNotFound(resolvedManifestPath);
+                this.warnAboutManifestOnce = false;
             }
 
             // Create an empty dictionary.
             this.chunks = new Dictionary<string, ViteChunk>();
         }
     }
+
+    private string GetManifestPath(string relativeName) =>
+        this.prefixManifestWithBase && !string.IsNullOrEmpty(this.basePath)
+            ? $"{this.basePath}/{relativeName}"
+            : relativeName;
+
+    private static string NormalizeManifestPath(string path) =>
+        path.Replace('\\', '/').TrimStart('/');
+
+    private static string? NormalizeBasePath(string? path) => path?.Replace('\\', '/').Trim('/');
 
     private void OnManifestChanged()
     {
@@ -192,7 +235,10 @@ public sealed class ViteManifest : IViteManifest, IDisposable
 
     public void Dispose()
     {
-        this.fileProvider?.Dispose();
         this.changeTokenDispose?.Dispose();
+        if (this.ownsFileProvider && this.fileProvider is IDisposable disposableProvider)
+        {
+            disposableProvider.Dispose();
+        }
     }
 }

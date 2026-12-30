@@ -2,6 +2,7 @@
   "name": "@vitenet/workspace",
   "workspaces": [
     "libraries/*",
+    "multiple-manifests/*",
     "net/*"
   ]
 }

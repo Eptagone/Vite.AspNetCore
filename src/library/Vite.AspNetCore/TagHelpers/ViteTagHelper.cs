@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.AspNetCore.Razor.TagHelpers;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -15,36 +16,65 @@ namespace Vite.AspNetCore.TagHelpers;
 /// <summary>
 /// This tag helper is used to replace the vite-src and vite-href attributes with the correct file path according to the entry in the "manifest.json" file.
 /// </summary>
-/// <param name="logger">The logger.</param>
-/// <param name="helperService">The ViteTagHelperService.</param>
-/// <param name="manifest">The manifest service.</param>
-/// <param name="devServerStatus">The Vite development server status.</param>
-/// <param name="urlHelperFactory">Url helper factory to build the file path.</param>
 [HtmlTargetElement("script", Attributes = VITE_SRC_ATTRIBUTE)]
 [HtmlTargetElement("link", Attributes = VITE_HREF_ATTRIBUTE)]
 [EditorBrowsable(EditorBrowsableState.Never)]
-public class ViteTagHelper(
-    ILogger<ViteTagHelper> logger,
-    IViteManifest manifest,
-    IViteDevServerStatus devServerStatus,
-    ViteTagHelperMonitor helperService,
-    IOptions<ViteOptions> viteOptions,
-    IUrlHelperFactory urlHelperFactory
-) : TagHelper
+public class ViteTagHelper : TagHelper
 {
     private static readonly Regex ScriptRegex =
         new(@"\.(js|ts|jsx|tsx|cjs|cts|mjs|mts)$", RegexOptions.Compiled);
 
     private const string VITE_HREF_ATTRIBUTE = "vite-href";
     private const string VITE_SRC_ATTRIBUTE = "vite-src";
+    private const string VITE_MANIFEST_ATTRIBUTE = "vite-manifest";
     private const string LINK_AS_ATTRIBUTE = "as";
     private const string LINK_AS_STYLE = "style";
     private const string LINK_REL_ATTRIBUTE = "rel";
     private const string LINK_REL_STYLESHEET = "stylesheet";
 
-    private readonly string? basePath = viteOptions.Value.Base?.Trim('/');
+    private readonly ILogger<ViteTagHelper> logger;
+    private readonly IViteManifest? defaultManifest;
+    private readonly IViteDevServerStatus devServerStatus;
+    private readonly ViteTagHelperMonitor helperService;
+    private readonly IUrlHelperFactory urlHelperFactory;
+    private readonly string? basePath;
+    private readonly bool useReactRefresh;
 
-    private readonly bool useReactRefresh = viteOptions.Value.Server.UseReactRefresh ?? false;
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ViteTagHelper"/> class.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public ViteTagHelper(
+        ILogger<ViteTagHelper> logger,
+        IViteDevServerStatus devServerStatus,
+        ViteTagHelperMonitor helperService,
+        IOptions<ViteOptions> viteOptions,
+        IUrlHelperFactory urlHelperFactory
+    )
+    {
+        this.logger = logger;
+        this.devServerStatus = devServerStatus;
+        this.helperService = helperService;
+        this.urlHelperFactory = urlHelperFactory;
+        this.basePath = viteOptions.Value.Base?.Replace('\\', '/').Trim('/');
+        this.useReactRefresh = viteOptions.Value.Server.UseReactRefresh ?? false;
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ViteTagHelper"/> class with an explicit default manifest.
+    /// </summary>
+    public ViteTagHelper(
+        ILogger<ViteTagHelper> logger,
+        IViteManifest manifest,
+        IViteDevServerStatus devServerStatus,
+        ViteTagHelperMonitor helperService,
+        IOptions<ViteOptions> viteOptions,
+        IUrlHelperFactory urlHelperFactory
+    )
+        : this(logger, devServerStatus, helperService, viteOptions, urlHelperFactory)
+    {
+        this.defaultManifest = manifest;
+    }
 
     /// <summary>
     /// The entry name in the manifest file.
@@ -60,6 +90,13 @@ public class ViteTagHelper(
     [HtmlAttributeName(VITE_HREF_ATTRIBUTE)]
     public string? ViteHref { get; set; }
 
+    /// <summary>
+    /// The key of a named manifest registered via <see cref="ServiceCollectionExtensions.AddViteManifest(IServiceCollection, string, Action{ViteManifestOptions}?, ServiceLifetime)"/>.
+    /// When omitted, the main application manifest (and dev server, if enabled) is used.
+    /// </summary>
+    [HtmlAttributeName(VITE_MANIFEST_ATTRIBUTE)]
+    public string? ViteManifestName { get; set; }
+
     [ViewContext]
     [HtmlAttributeNotBound]
     public ViewContext ViewContext { get; set; } = default!;
@@ -73,39 +110,79 @@ public class ViteTagHelper(
         // because some people might shout their tag names like SCRIPT and LINK!
         var tagName = output.TagName.ToLowerInvariant();
 
-        var (attribute, value) = tagName.ToLowerInvariant() switch
+        var (attribute, value) = tagName switch
         {
             "script" => (attribute: "src", value: this.ViteSrc),
             "link" => (attribute: "href", value: this.ViteHref),
             _ => throw new NotImplementedException("This case should never happen"),
         };
 
-        // Remove the vite attribute from the output
+        // Remove the vite attributes from the output
         output.Attributes.RemoveAll($"vite-{attribute}");
+        output.Attributes.RemoveAll(VITE_MANIFEST_ATTRIBUTE);
 
         // If the value is empty or null, we don't need to do anything
         if (string.IsNullOrWhiteSpace(value))
         {
-            logger.LogViteAttributeMissing(attribute, this.ViewContext.View.Path);
+            this.logger.LogViteAttributeMissing(attribute, this.ViewContext.View.Path);
             return;
+        }
+
+        var isNamedManifest = !string.IsNullOrWhiteSpace(this.ViteManifestName);
+        var useDevServer = !isNamedManifest && this.devServerStatus.IsEnabled;
+        string? resolvedBasePath = this.basePath;
+        IViteManifest? manifest = null;
+
+        if (isNamedManifest)
+        {
+            var manifestName = this.ViteManifestName!.Trim();
+            var requestServices = this.ViewContext.HttpContext.RequestServices;
+            manifest = requestServices.GetKeyedService<IViteManifest>(manifestName);
+
+            if (manifest is null)
+            {
+                this.logger.LogViteNamedManifestNotFound(
+                    manifestName,
+                    this.ViewContext.View.Path
+                );
+                output.SuppressOutput();
+                return;
+            }
+
+            var namedOptions = requestServices
+                .GetRequiredService<IOptionsMonitor<ViteManifestOptions>>()
+                .Get(manifestName);
+            resolvedBasePath = namedOptions.Base?.Replace('\\', '/').Trim('/');
+        }
+        else if (!useDevServer)
+        {
+            manifest =
+                this.defaultManifest
+                ?? this.ViewContext.HttpContext.RequestServices.GetRequiredService<IViteManifest>();
         }
 
         // Removes the leading '~/' from the value. This is needed because the manifest file doesn't contain the leading '~/' or '/'.
         value = value.TrimStart('~', '/');
         // If the base path is not null, remove it from the value.
         if (
-            !string.IsNullOrEmpty(this.basePath)
-            && value.StartsWith(this.basePath, StringComparison.InvariantCulture)
+            !string.IsNullOrEmpty(resolvedBasePath)
+            && (
+                value.Equals(resolvedBasePath, StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith(
+                    $"{resolvedBasePath}/",
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
         )
         {
-            value = value[this.basePath.Length..].TrimStart('/');
+            value = value[resolvedBasePath.Length..].TrimStart('/');
         }
 
-        var urlHelper = urlHelperFactory.GetUrlHelper(this.ViewContext);
+        var urlHelper = this.urlHelperFactory.GetUrlHelper(this.ViewContext);
         string file;
 
-        // If the Vite development server is enabled, don't load the files from the manifest.
-        if (devServerStatus.IsEnabled)
+        // If the Vite development server is enabled (only applies to the main manifest), don't load the files from the manifest.
+        if (useDevServer)
         {
             // If the tagName is a link and the file is a script, destroy the element.
             if (tagName == "link" && ScriptRegex.IsMatch(value))
@@ -114,10 +191,10 @@ public class ViteTagHelper(
                 return;
             }
 
-            var devBasePath = devServerStatus.ServerUrlWithBasePath;
+            var devBasePath = this.devServerStatus.ServerUrlWithBasePath;
 
             // If the Vite script was not inserted, it will be prepended to the current element tag.
-            if (!helperService.IsDevScriptInjected)
+            if (!this.helperService.IsDevScriptInjected)
             {
                 var viteClientUrl = devBasePath + "/@vite/client";
 
@@ -145,7 +222,7 @@ public class ViteTagHelper(
                 );
 
                 // Set the flag to true to avoid adding the script tag multiple times
-                helperService.IsDevScriptInjected = true;
+                this.helperService.IsDevScriptInjected = true;
             }
 
             // Build the url to the file path.
@@ -154,9 +231,9 @@ public class ViteTagHelper(
         else
         {
             // If the entry is not found, log an error and return
-            if (!manifest.ContainsKey(value))
+            if (!manifest!.ContainsKey(value))
             {
-                logger.LogViteManifestKeyNotFound(value, this.ViewContext.View.Path);
+                this.logger.LogViteManifestKeyNotFound(value, this.ViewContext.View.Path);
                 output.SuppressOutput();
                 return;
             }
@@ -180,14 +257,14 @@ public class ViteTagHelper(
                 // If the entrypoint doesn't have css files, destroy it.
                 if (count == 0)
                 {
-                    logger.LogEntryDoesntHaveCssChunks(value);
+                    this.logger.LogEntryDoesntHaveCssChunks(value);
                     output.SuppressOutput();
                     return;
                 }
 
                 // Get the file path from the 'manifest.json' file
                 file = urlHelper.Content(
-                    $"~/{(string.IsNullOrEmpty(this.basePath) ? string.Empty : $"{this.basePath}/")}{cssFiles!.First()}"
+                    $"~/{(string.IsNullOrEmpty(resolvedBasePath) ? string.Empty : $"{resolvedBasePath}/")}{cssFiles!.First()}"
                 );
 
                 // If there are more of one css file, create clones of the element keeping all attributes
@@ -206,7 +283,7 @@ public class ViteTagHelper(
                     {
                         // Get the file path from the 'manifest.json' file
                         var filePath = urlHelper.Content(
-                            $"~/{(string.IsNullOrEmpty(this.basePath) ? string.Empty : $"{this.basePath}/")}{cssFile}"
+                            $"~/{(string.IsNullOrEmpty(resolvedBasePath) ? string.Empty : $"{resolvedBasePath}/")}{cssFile}"
                         );
 
                         var linkOutput = new TagHelperOutput(
@@ -228,7 +305,7 @@ public class ViteTagHelper(
                 var entry = manifest[value]!;
                 // Get the real file path from the 'manifest.json' file
                 file = urlHelper.Content(
-                    $"~/{(string.IsNullOrEmpty(this.basePath) ? string.Empty : $"{this.basePath}/")}{entry.File}"
+                    $"~/{(string.IsNullOrEmpty(resolvedBasePath) ? string.Empty : $"{resolvedBasePath}/")}{entry.File}"
                 );
             }
         }
