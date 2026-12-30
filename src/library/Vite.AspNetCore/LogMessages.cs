@@ -49,6 +49,13 @@ internal static partial class LogMessages
         Level = LogLevel.Error
     )]
     internal static partial void LogManifestFileNotFound(this ILogger logger);
+
+    [LoggerMessage(
+        EventId = 7,
+        Message = "The manifest file '{ManifestPath}' was not found. Did you forget to build the assets? ('npm run build')",
+        Level = LogLevel.Error
+    )]
+    internal static partial void LogManifestFileNotFound(this ILogger logger, string manifestPath);
     #endregion
 
     #region Middleware
@@ -191,5 +198,16 @@ internal static partial class LogMessages
         Level = LogLevel.Warning
     )]
     internal static partial void LogEntryDoesntHaveCssChunks(this ILogger logger, string entry);
+
+    [LoggerMessage(
+        EventId = 43,
+        Message = "The Vite manifest '{ManifestName}' was not registered (check {View})",
+        Level = LogLevel.Error
+    )]
+    internal static partial void LogViteNamedManifestNotFound(
+        this ILogger logger,
+        string manifestName,
+        string view
+    );
     #endregion
 }

@@ -1,0 +1,45 @@
+@page
+@model IndexModel
+@{
+    ViewData["Title"] = "Vite + ASP.NET + Multiple Manifests";
+}
+
+<div>
+    <a href="https://vitejs.dev" target="_blank">
+        <img src="~/vite.svg" class="logo" alt="Vite logo" />
+    </a>
+    <a href="https://dotnet.microsoft.com/" target="_blank">
+        <img src="~/dotnet.svg" class="logo" alt="Dotnet logo" />
+    </a>
+    <a href="https://www.typescriptlang.org/" target="_blank">
+        <img src="~/typescript.svg" class="logo vanilla" alt="TypeScript logo" />
+    </a>
+    <h1>Vite + ASP.NET + Multiple Manifests</h1>
+
+    <div class="card">
+        <button id="counter" type="button"></button>
+    </div>
+
+    <div class="manifests">
+        <section class="manifest-section secondary-manifest-section">
+            <link rel="stylesheet" vite-manifest="secondary" vite-href="secondary.ts" asp-append-version="true" />
+            <h2>Same-Project Manifest (<code>secondary</code>)</h2>
+            <p>
+                Loaded from <code>wwwroot/secondary/manifest.json</code>.
+                Keyed DI entry: <code>@(Model.SecondaryEntryFile ?? "not found")</code>.
+            </p>
+            <div class="secondary-status-row">
+                <span id="secondary-status-badge" class="status-badge" data-state="online">Online</span>
+                <button id="secondary-status-toggle" type="button">Switch to Maintenance</button>
+            </div>
+            <p id="secondary-status-updated" class="secondary-status-updated">Not changed yet.</p>
+            <script type="module" vite-manifest="secondary" vite-src="secondary.ts" asp-append-version="true"></script>
+        </section>
+
+        <partial name="_GreetingWidget" />
+    </div>
+
+    <p class="read-the-docs">
+        Click on the Vite, ASP.NET and TypeScript logos to learn more
+    </p>
+</div>

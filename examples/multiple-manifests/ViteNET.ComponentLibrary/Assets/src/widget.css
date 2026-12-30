@@ -1,0 +1,28 @@
+/**
+ * Name: widget.css
+ * Description: Styles for the component library widget matching the example theme.
+ */
+
+.component-library-widget {
+    margin: 1rem auto 0;
+    padding: 1.5em 2em;
+    border: 1px solid #646cff66;
+    border-radius: 12px;
+    max-width: 520px;
+
+    & h2 {
+        margin: 0 0 0.5rem;
+        font-size: 1.3em;
+    }
+
+    & p {
+        margin: 0 0 1rem;
+        color: #888;
+    }
+
+    & .greeting-message {
+        min-height: 1.5em;
+        color: inherit;
+        font-weight: 500;
+    }
+}
